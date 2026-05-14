@@ -1,0 +1,271 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Galaxy Enforcer Mobile Gold</title>
+    <style>
+        body { margin: 0; background: #000; color: #fff; font-family: sans-serif; overflow: hidden; touch-action: none; user-select: none; }
+        #game-container { position: relative; width: 100vw; height: 100vh; }
+        canvas { display: block; background: #000; }
+        .overlay { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.9); display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 10; padding: 20px; }
+        h1 { font-size: 2.8rem; color: #00d4ff; text-align: center; margin-bottom: 20px; text-shadow: 0 0 15px #00d4ff; font-weight: 900; }
+        .menu-btn { padding: 18px; margin: 10px; font-size: 1.2rem; background: #00d4ff; color: #000; border: none; border-radius: 12px; width: 85%; max-width: 300px; text-transform: uppercase; font-weight: bold; box-shadow: 0 5px 0 #008eb4; }
+        .menu-btn:active { transform: translateY(3px); box-shadow: 0 2px 0 #008eb4; }
+        #ui-layer { position: absolute; top: 15px; left: 15px; font-size: 1.1rem; pointer-events: none; z-index: 5; background: rgba(0,212,255,0.1); border: 1px solid #00d4ff; padding: 10px; border-radius: 12px; backdrop-filter: blur(5px); }
+        .shop-item { background: rgba(255, 255, 255, 0.05); padding: 15px; margin: 8px; border-radius: 12px; border: 1px solid #00d4ff; width: 90%; max-width: 320px; text-align: center; }
+        .hint { font-size: 0.8rem; color: #00d4ff; margin-top: 20px; opacity: 0.7; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        <div>💰 <span id="coin-count">0</span> | ❤️ <span id="lives-ui">❤️❤️❤️</span></div>
+        <div>🔫 УРОВЕНЬ ПУЛЬ: <span id="bullet-lvl-ui">1</span></div>
+    </div>
+
+    <div id="main-menu" class="overlay">
+        <h1>GALAXY<br>ENFORCER</h1>
+        <button class="menu-btn" onclick="initAudioAndStart()">В БОЙ!</button>
+        <button class="menu-btn" onclick="toggleShop(true)">МАГАЗИН</button>
+        <div class="hint">Веди пальцем, чтобы летать</div>
+    </div>
+
+    <div id="shop-menu" class="overlay" style="display:none;">
+        <h1>АНГАР</h1>
+        <div class="shop-item">
+            <p>ПУШКИ: <span id="bullet-lvl-shop">1</span>/3</p>
+            <button class="menu-btn" style="width: 100%;" onclick="upgradeBullets()">УЛУЧШИТЬ (50$)</button>
+        </div>
+        <div class="shop-item">
+            <button class="menu-btn" style="width: 100%;" id="skin-btn" onclick="buySkin()">КРАСНЫЙ СКИН (200$)</button>
+        </div>
+        <button class="menu-btn" onclick="toggleShop(false)" style="background: #ff0055; box-shadow: 0 5px 0 #b3003b; color: white;">НАЗАД</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let audioCtx = null;
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Данные
+    let coins = parseInt(localStorage.getItem('galaxy_coins')) || 0;
+    let bulletLevel = parseInt(localStorage.getItem('galaxy_bullets')) || 1;
+    let hasSkin = localStorage.getItem('galaxy_skin') === 'true';
+    let gameActive = false;
+    let lives = 3;
+    let lastShootTime = 0;
+
+    // Управление
+    let touchX = canvas.width / 2;
+    canvas.addEventListener('touchmove', (e) => {
+        if (gameActive) touchX = e.touches[0].clientX;
+        e.preventDefault();
+    }, { passive: false });
+    canvas.addEventListener('mousemove', (e) => {
+        if (gameActive) touchX = e.clientX;
+    });
+
+    // Звуковой движок
+    function playSfx(freq, type, vol = 0.1) {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    function initAudioAndStart() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+        startGame();
+    }
+
+    class Player {
+        constructor() { this.w = 50; this.h = 50; this.x = canvas.width / 2 - 25; this.y = canvas.height - 130; }
+        draw() {
+            ctx.fillStyle = hasSkin ? '#ff0055' : '#00d4ff';
+            ctx.shadowBlur = 15; ctx.shadowColor = ctx.fillStyle;
+            ctx.beginPath();
+            ctx.moveTo(this.x + 25, this.y);
+            ctx.lineTo(this.x, this.y + 50);
+            ctx.lineTo(this.x + 50, this.y + 50);
+            ctx.closePath(); ctx.fill();
+            ctx.shadowBlur = 0;
+        }
+        update() {
+            let targetX = touchX - 25;
+            this.x += (targetX - this.x) * 0.15;
+        }
+    }
+
+    class Bullet {
+        constructor(x, y, ang = 0, enemy = false) {
+            this.x = x; this.y = y; this.v = enemy ? 6 : 14; this.ang = ang; this.enemy = enemy;
+        }
+        update() { this.y += this.enemy ? this.v : -this.v; this.x += this.ang; }
+        draw() {
+            ctx.fillStyle = this.enemy ? '#ff4400' : '#fff';
+            ctx.shadowBlur = 5; ctx.shadowColor = ctx.fillStyle;
+            ctx.fillRect(this.x - 2, this.y, 4, 15);
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    class Enemy {
+        constructor() {
+            this.x = Math.random() * (canvas.width - 40);
+            this.y = -60;
+            this.v = 2 + Math.random() * 2.5;
+            this.lastS = Date.now();
+        }
+        update() {
+            this.y += this.v;
+            if (Date.now() - this.lastS > 1800) {
+                enemyBullets.push(new Bullet(this.x + 20, this.y + 45, 0, true));
+                this.lastS = Date.now();
+                if (gameActive) playSfx(200, 'triangle', 0.05);
+            }
+        }
+        draw() {
+            ctx.fillStyle = '#ffcc00';
+            ctx.shadowBlur = 10; ctx.shadowColor = 'orange';
+            ctx.fillRect(this.x, this.y, 40, 40);
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    class Star {
+        constructor() { this.x = Math.random()*canvas.width; this.y = Math.random()*canvas.height; this.s = Math.random()*2; this.v = Math.random()*3+1; }
+        update() { this.y += this.v; if (this.y > canvas.height) this.y = 0; }
+        draw() { ctx.fillStyle = "rgba(255,255,255,0.5)"; ctx.fillRect(this.x, this.y, this.s, this.s); }
+    }
+
+    let player = new Player();
+    let bullets = [], enemyBullets = [], enemies = [], stars = Array.from({length: 70}, () => new Star());
+
+    function autoShoot() {
+        let now = Date.now();
+        if (now - lastShootTime < 220) return;
+        lastShootTime = now;
+        playSfx(500, 'square', 0.08);
+        if (bulletLevel === 1) bullets.push(new Bullet(player.x + 25, player.y));
+        else if (bulletLevel === 2) {
+            bullets.push(new Bullet(player.x + 10, player.y));
+            bullets.push(new Bullet(player.x + 40, player.y));
+        } else {
+            bullets.push(new Bullet(player.x + 25, player.y, 0));
+            bullets.push(new Bullet(player.x + 25, player.y, -2.5));
+            bullets.push(new Bullet(player.x + 25, player.y, 2.5));
+        }
+    }
+
+    function update() {
+        stars.forEach(s => s.update());
+        if (!gameActive) return;
+        
+        autoShoot();
+        player.update();
+
+        bullets.forEach((b, i) => { b.update(); if (b.y < -30) bullets.splice(i, 1); });
+        enemyBullets.forEach((eb, i) => {
+            eb.update();
+            if (eb.y > canvas.height) enemyBullets.splice(i, 1);
+            if (eb.x > player.x && eb.x < player.x+50 && eb.y > player.y && eb.y < player.y+50) {
+                enemyBullets.splice(i, 1); hit();
+            }
+        });
+
+        if (Math.random() < 0.022) enemies.push(new Enemy());
+        enemies.forEach((e, ei) => {
+            e.update();
+            if (e.y > canvas.height) enemies.splice(ei, 1);
+            if (e.x < player.x + 50 && e.x + 40 > player.x && e.y < player.y + 50 && e.y + 40 > player.y) {
+                enemies.splice(ei, 1); hit();
+            }
+            bullets.forEach((b, bi) => {
+                if (b.x > e.x && b.x < e.x+40 && b.y > e.y && b.y < e.y+40) {
+                    enemies.splice(ei, 1); bullets.splice(bi, 1);
+                    coins += 10; playSfx(150, 'sawtooth', 0.1); updateUI(); save();
+                }
+            });
+        });
+    }
+
+    function hit() {
+        lives--;
+        playSfx(100, 'sine', 0.2);
+        updateUI();
+        if (lives <= 0) {
+            gameActive = false;
+            alert("ТВОЙ КОРАБЛЬ СБИТ! МОНЕТЫ СОХРАНЕНЫ.");
+            lives = 3; enemies = []; bullets = []; enemyBullets = [];
+            document.getElementById('main-menu').style.display = 'flex';
+        }
+    }
+
+    function draw() {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        stars.forEach(s => s.draw());
+        if (gameActive) {
+            player.draw();
+            bullets.forEach(b => b.draw());
+            enemyBullets.forEach(eb => eb.draw());
+            enemies.forEach(e => e.draw());
+        }
+        update();
+        requestAnimationFrame(draw);
+    }
+
+    function save() {
+        localStorage.setItem('galaxy_coins', coins);
+        localStorage.setItem('galaxy_bullets', bulletLevel);
+        localStorage.setItem('galaxy_skin', hasSkin);
+    }
+
+    function updateUI() {
+        document.getElementById('coin-count').innerText = coins;
+        document.getElementById('lives-ui').innerText = "❤️".repeat(lives);
+        document.getElementById('bullet-lvl-ui').innerText = bulletLevel;
+        document.getElementById('bullet-lvl-shop').innerText = bulletLevel;
+        if (hasSkin) document.getElementById('skin-btn').innerText = "СКИН: АКТИВИРОВАН";
+    }
+
+    function startGame() { document.getElementById('main-menu').style.display = 'none'; gameActive = true; }
+    function toggleShop(s) { document.getElementById('main-menu').style.display = s ? 'none' : 'flex'; document.getElementById('shop-menu').style.display = s ? 'flex' : 'none'; updateUI(); }
+    
+    function upgradeBullets() {
+        if (coins >= bulletLevel*50 && bulletLevel < 3) { coins -= bulletLevel*50; bulletLevel++; save(); updateUI(); playSfx(800, 'square'); }
+    }
+    function buySkin() {
+        if (coins >= 200 && !hasSkin) { coins -= 200; hasSkin = true; save(); updateUI(); playSfx(1000, 'sine'); }
+    }
+
+    updateUI();
+    draw();
+</script>
+</body>
+</html>
